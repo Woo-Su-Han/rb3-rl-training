@@ -1,0 +1,28 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="default">
+
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+
+    <include>
+      <uri>model://sun</uri>
+    </include>
+
+    <!-- 테이블 (table 1.STL), Robot1(x=0) 앞 0.5m, 채워진 면이 위로 (roll 90°) -->
+    <include>
+      <uri>model://table_1</uri>
+      <pose>0 0.9 0 1.5708 0 0</pose>
+    </include>
+
+    <!-- gazebo_ros_state: SetEntityState / GetEntityState 서비스 제공 -->
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/</namespace>
+      </ros>
+      <update_rate>10.0</update_rate>
+    </plugin>
+
+  </world>
+</sdf>

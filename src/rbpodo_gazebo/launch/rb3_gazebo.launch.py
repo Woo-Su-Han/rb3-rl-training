@@ -11,14 +11,28 @@ from ament_index_python.packages import get_package_share_directory
 def launch_setup(context, *args, **kwargs):
     pkg_description = get_package_share_directory("rbpodo_description")
     pkg_bringup     = get_package_share_directory("rbpodo_bringup")
+    pkg_gazebo      = get_package_share_directory("rbpodo_gazebo")
 
     dual_model_path    = os.path.join(pkg_description, "robots", "rb3_dual.urdf.xacro")
     controllers_yaml   = os.path.join(pkg_bringup, "config", "controllers_dual.yaml")
 
-    # GAZEBO_MODEL_PATH
+    # GAZEBO_MODEL_PATH (사전 다운로드 모델 + rbpodo + rbpodo_gazebo models)
     gazebo_model_path = os.path.dirname(pkg_description)
-    existing = os.environ.get("GAZEBO_MODEL_PATH", "")
-    new_model_path = gazebo_model_path + (":" + existing if existing else "")
+    pkg_gazebo_models = os.path.join(pkg_gazebo, "models")
+    # 소스 경로 fallback (Docker: /ros2_ws/src/rbpodo_gazebo/models)
+    ws_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(pkg_gazebo))))
+    src_gazebo_models = os.path.join(ws_root, "src", "rbpodo_gazebo", "models")
+    src_gazebo_models = os.path.normpath(src_gazebo_models)
+    model_paths = ["/opt/gazebo_models", gazebo_model_path, pkg_gazebo_models]
+    if os.path.isdir(src_gazebo_models):
+        model_paths.insert(1, src_gazebo_models)
+    existing_model = os.environ.get("GAZEBO_MODEL_PATH", "")
+    new_model_path = ":".join(model_paths) + (":" + existing_model if existing_model else "")
+
+    # GAZEBO_PLUGIN_PATH — ros 플러그인 경로 명시
+    ros_lib = "/opt/ros/humble/lib"
+    existing_plugin = os.environ.get("GAZEBO_PLUGIN_PATH", "")
+    new_plugin_path = ros_lib + (":" + existing_plugin if existing_plugin else "")
 
     # 두 로봇 합친 URDF 생성 (단일 플러그인, 네임스페이스 없음)
     urdf_str = subprocess.check_output([
@@ -38,21 +52,24 @@ def launch_setup(context, *args, **kwargs):
         output="screen",
     )
 
-    # 단일 엔티티로 스폰
-    spawn = Node(
-        package="gazebo_ros",
-        executable="spawn_entity.py",
-        arguments=[
-            "-topic", "/robot_description",
-            "-entity", "rb3_dual",
-            "-x", "0", "-y", "0", "-z", "0",
-        ],
-        output="screen",
+    # 단일 엔티티로 스폰 (world 로드 + 모델 다운로드 대기 90초)
+    spawn = TimerAction(
+        period=90.0,
+        actions=[Node(
+            package="gazebo_ros",
+            executable="spawn_entity.py",
+            arguments=[
+                "-topic", "/robot_description",
+                "-entity", "rb3_dual",
+                "-x", "0", "-y", "0", "-z", "0",
+            ],
+            output="screen",
+        )]
     )
 
-    # 컨트롤러 로드 (스폰 후 3초 대기)
+    # 컨트롤러 로드 (스폰 후 대기)
     load_jsb = TimerAction(
-        period=3.0,
+        period=100.0,
         actions=[Node(
             package="controller_manager",
             executable="spawner",
@@ -62,7 +79,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     load_rb3_1_jtc = TimerAction(
-        period=5.0,
+        period=105.0,
         actions=[Node(
             package="controller_manager",
             executable="spawner",
@@ -72,7 +89,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     load_rb3_2_jtc = TimerAction(
-        period=5.0,
+        period=105.0,
         actions=[Node(
             package="controller_manager",
             executable="spawner",
@@ -81,15 +98,21 @@ def launch_setup(context, *args, **kwargs):
         )]
     )
 
+    # rb3_rl.world: gazebo_ros_state 포함 → goal 마커 매 에피소드 이동
+    world_file = os.path.join(pkg_gazebo, "worlds", "rb3_rl.world")
+
     gazebo = ExecuteProcess(
         cmd=[
             "gazebo", "--verbose",
-            "-s", "libgazebo_ros_init.so",      # /reset_simulation, /pause_physics 등
-            "-s", "libgazebo_ros_factory.so",   # /spawn_entity, /delete_entity
-            "-s", "libgazebo_ros_state.so",     # /gazebo/link_states (자기충돌 감지용)
+            "-s", "/opt/ros/humble/lib/libgazebo_ros_init.so",
+            "-s", "/opt/ros/humble/lib/libgazebo_ros_factory.so",
+            world_file,
         ],
         output="screen",
-        additional_env={"GAZEBO_MODEL_PATH": new_model_path},
+        additional_env={
+            "GAZEBO_MODEL_PATH": new_model_path,
+            "GAZEBO_PLUGIN_PATH": new_plugin_path,
+        },
     )
 
     return [

@@ -1,38 +1,46 @@
-version: "3.8"
-
 # =========================================================================
 # rbpodo_rl docker-compose
 #
 # 서비스:
-#   gazebo     — Gazebo + ROS2 컨트롤러 실행 (GUI 포함)
-#   train      — Gazebo에 연결해서 RL 학습
-#   train-noros — Gazebo 없이 FK 시뮬레이션만으로 학습 (테스트용)
+#   gazebo         — Gazebo + ROS2 컨트롤러 실행 (GUI 포함)
+#   train          — P1 학습 100k (sr>=0.95 시 목표 전환)
+#   train-p2       — P2 학습 100k (--run-path/--ckpt 지정 필요)
+#   train-p3       — P3 학습 150k (--run-path/--ckpt 지정 필요)
+#   train-her      — HER 학습 (Gazebo 연결)
+#   train-her-noros— HER 학습 (Gazebo 없이 FK 시뮬레이션)
+#   train-noros    — Gazebo 없이 FK 시뮬레이션만 (테스트용)
 #
 # 실행 예:
-#   # Gazebo + 학습 동시 실행
-#   docker compose up
+#   # P1 (50k): Gazebo + 학습
+#   docker compose up gazebo train
 #
-#   # Gazebo 없이 빠른 학습 테스트
-#   docker compose run --rm train-noros
+#   # P2 (100k): P1 완료 후
+#   P1_RUN_PATH=runs/sac_P1_seed123_20260318_120000 docker compose run --rm train-p2
 #
-#   # 이어학습
-#   docker compose run --rm train \
-#     python3 /ros2_ws/src/rbpodo_rl/rbpodo_rl/train.py \
-#     --resume --ckpt runs/sac_P_seed0_.../checkpoints/model_300000_steps.zip
+#   # P3 (150k): P2 완료 후
+#   P2_RUN_PATH=runs/sac_P2_seed123_20260318_130000 docker compose run --rm train-p3
 # =========================================================================
 
 x-base: &base
   image: rbpodo_rl:latest
-  build:
-    context: .
-    dockerfile: Dockerfile
   environment:
     - DISPLAY=${DISPLAY:-:0}
     - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    - PYTHONUNBUFFERED=1  # 학습 로그 실시간 출력
     - ROS_DOMAIN_ID=0
+    - LIBGL_ALWAYS_SOFTWARE=1
+    - MESA_GL_VERSION_OVERRIDE=3.3
+    # rbpodo_rl 앞에 두고, ROS2(rclpy) 경로는 entrypoint/setup.bash에서 추가됨
+    - PYTHONPATH=/ros2_ws/src/rbpodo_rl
   volumes:
     # 호스트의 runs/ 폴더를 마운트해서 학습 결과 저장
     - ./runs:/ros2_ws/runs
+    # RL 소스 마운트 → Python 수정 시 재빌드 불필요
+    - ./src/rbpodo_rl:/ros2_ws/src/rbpodo_rl
+    # Gazebo 모델(테이블 등) 마운트 → model://table_1 로드
+    - ./src/rbpodo_gazebo:/ros2_ws/src/rbpodo_gazebo
+    # 비교 스크립트
+    - ./scripts:/ros2_ws/scripts
     # X11 소켓 (Gazebo GUI용)
     - /tmp/.X11-unix:/tmp/.X11-unix:rw
   network_mode: host
@@ -42,13 +50,16 @@ services:
   # ── Gazebo 실행 ────────────────────────────────────────────────────────
   gazebo:
     <<: *base
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: rbpodo_gazebo
     command: >
       bash -c "
         ros2 launch rbpodo_gazebo rb3_gazebo.launch.py
       "
 
-  # ── Gazebo 연결 학습 ────────────────────────────────────────────────────
+  # ── Gazebo 연결 학습: P1(10k) → P2(100k) → P3(150k) 순차
   train:
     <<: *base
     container_name: rbpodo_train
@@ -56,13 +67,95 @@ services:
       - gazebo
     command: >
       bash -c "
-        echo '[INFO] Gazebo 준비 대기 중 (15초)...' &&
-        sleep 15 &&
+        . /opt/ros/humble/setup.bash &&
+        . /ros2_ws/install/setup.bash 2>/dev/null || true &&
+        export PYTHONPATH=/ros2_ws/src/rbpodo_rl:$$PYTHONPATH &&
+        echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
+        sleep 90 &&
+        cd /ros2_ws &&
+        pip3 install 'numpy<2' -q 2>/dev/null || true &&
+        echo '[INFO] P1 학습: 100k 스텝 (sr>=0.95 시 목표 전환)' &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --stage P1 --total-steps 100000 --save-freq 20000 --eval-final-only --eval-no-ros
+      "
+
+  # ── P2 학습 (100k) — P1_RUN_PATH=runs/sac_P1_xxx 지정 후 실행
+  # P2_CKPT로 체크포인트 오버라이드 가능 (예: final_model.zip 사용 시)
+  train-p2:
+    <<: *base
+    container_name: rbpodo_train_p2
+    depends_on:
+      - gazebo
+    environment:
+      - P1_RUN_PATH=${P1_RUN_PATH:-runs/sac_P1_seed_0_00000000_000000}
+      - P2_CKPT=${P2_CKPT:-}
+    command: >
+      bash -c "
+        . /opt/ros/humble/setup.bash &&
+        . /ros2_ws/install/setup.bash 2>/dev/null || true &&
+        export PYTHONPATH=/ros2_ws/src/rbpodo_rl:$$PYTHONPATH &&
+        echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
+        sleep 90 &&
+        cd /ros2_ws &&
+        pip3 install 'numpy<2' -q 2>/dev/null || true &&
+        CKPT=\"$${P2_CKPT:-$$P1_RUN_PATH/best_model/best_model.zip}\" &&
+        echo '[INFO] P2 체크포인트:' \"$$CKPT\" &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage P2 --run-path \"$$P1_RUN_PATH\" --ckpt \"$$CKPT\" --total-steps 100000 --save-freq 20000 --eval-final-only --eval-no-ros
+      "
+
+  # ── P3 학습 (150k) — P2_RUN_PATH 또는 P1 run 경로 지정
+  # P3_CKPT로 체크포인트 오버라이드 가능 (P1 final_model.zip 사용 시)
+  train-p3:
+    <<: *base
+    container_name: rbpodo_train_p3
+    depends_on:
+      - gazebo
+    environment:
+      - P2_RUN_PATH=${P2_RUN_PATH:-runs/sac_P2_seed_0_00000000_000000}
+      - P3_CKPT=${P3_CKPT:-}
+    command: >
+      bash -c "
+        . /opt/ros/humble/setup.bash &&
+        . /ros2_ws/install/setup.bash 2>/dev/null || true &&
+        export PYTHONPATH=/ros2_ws/src/rbpodo_rl:$$PYTHONPATH &&
+        echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
+        sleep 90 &&
+        cd /ros2_ws &&
+        pip3 install 'numpy<2' -q 2>/dev/null || true &&
+        CKPT=\"$${P3_CKPT:-$$P2_RUN_PATH/best_model/best_model.zip}\" &&
+        echo '[INFO] P3 체크포인트:' \"$$CKPT\" &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage P3 --run-path \"$$P2_RUN_PATH\" --ckpt \"$$CKPT\" --total-steps 150000 --save-freq 30000 --eval-final-only --eval-no-ros
+      "
+
+  # ── HER 학습 (Gazebo 연결) ──────────────────────────────────────────────
+  train-her:
+    <<: *base
+    container_name: rbpodo_train_her
+    depends_on:
+      - gazebo
+    command: >
+      bash -c "
+        echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
+        sleep 90 &&
+        cd /ros2_ws &&
+        pip3 install 'numpy<2' -q 2>/dev/null || true &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py \
+          --her \
+          --total-steps 300000 \
+          --save-freq 50000 \
+          --eval-freq 10000
+      "
+
+  # ── HER 학습 (Gazebo 없이 FK 시뮬레이션) ─────────────────────────────────
+  train-her-noros:
+    <<: *base
+    container_name: rbpodo_train_her_noros
+    command: >
+      bash -c "
         cd /ros2_ws &&
         python3 src/rbpodo_rl/rbpodo_rl/train.py \
-          --reward-mode P \
-          --auto-advance \
-          --total-steps 700000 \
+          --her \
+          --no-ros \
+          --total-steps 300000 \
           --save-freq 50000 \
           --eval-freq 10000
       "
@@ -82,6 +175,17 @@ services:
           --save-freq 50000 \
           --eval-freq 10000
       "
+
+  # ── 바닥 충돌 전/후 비교 그래프 생성 ─────────────────────────────────────
+  compare:
+    <<: *base
+    container_name: rbpodo_compare
+    volumes:
+      - ./runs:/ros2_ws/runs
+      - ./scripts:/ros2_ws/scripts
+    command: >
+      bash -c "cd /ros2_ws && pip3 install tensorboard matplotlib -q 2>/dev/null || true &&
+        python3 scripts/compare_runs.py --before runs/sac_P_seed1692555210_20260313_014924 --after runs/sac_P_seed1716117109_20260313_082206 --out runs/ground_contact_comparison.png"
 
   # ── TensorBoard ────────────────────────────────────────────────────────
   tensorboard:

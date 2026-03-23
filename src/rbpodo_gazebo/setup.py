@@ -19,6 +19,16 @@ setup(
         # launch 파일 설치 (이게 핵심)
         (os.path.join('share', package_name, 'launch'),
             glob('launch/*.launch.py')),
+
+        # world 파일 설치
+        (os.path.join('share', package_name, 'worlds'),
+            glob('worlds/*.world')),
+
+        # Gazebo 모델 (테이블 등)
+        (os.path.join('share', package_name, 'models', 'table_1'),
+            glob('models/table_1/model.config') + glob('models/table_1/model.sdf')),
+        (os.path.join('share', package_name, 'models', 'table_1', 'meshes'),
+            glob('models/table_1/meshes/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
