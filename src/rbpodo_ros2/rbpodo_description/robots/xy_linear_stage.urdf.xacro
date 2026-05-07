@@ -1,0 +1,171 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  XY 선형 스테이지 URDF Xacro
+  ============================================================
+  구조:
+    world
+      └─ xy_stage_x_joint (prismatic, X축)   origin: (stage_x, stage_y, 0)
+           └─ xy_stage_x_link  [table_x.STL]
+                 └─ xy_stage_y_joint (prismatic, Y축)  z-offset: 0.225m (X-stage 높이)
+                      └─ xy_stage_y_link  [table_y.STL]
+                            └─ xy_stage_top_joint (fixed)  z-offset: 0.155m (Y-stage 높이)
+                                 └─ xy_stage_top           ← 로봇 마운트 기준
+                                       └─ xy_stage_robot1_mount  (+0.225m in X)
+                                       └─ xy_stage_robot2_mount  (-0.225m in X)
+
+  STL 단위: mm → scale=0.001로 m 변환
+  STL 좌표계: Y=높이 → URDF Z=높이로 roll=90° 적용
+
+  메쉬 오프셋 계산:
+    table_x: X=[0,646mm], Y=[145,370.2mm], Z=[170,470mm]
+      roll90°: STL_Y → URDF_Z, STL_Z → URDF_(-Y)
+      origin xyz="-0.323  0.320 -0.145"  → mesh 중심=(0,0), 바닥 z=0, 꼭대기 z=0.225m
+
+    table_y: X=[0,652mm], Y=[0,155mm], Z=[0,670mm]
+      origin xyz="-0.326  0.335  0.000"  → mesh 중심=(0,0), 바닥 z=0, 꼭대기 z=0.155m
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="xy_stage">
+
+  <!-- 스테이지 world 기준 위치
+       원기둥 STL X=121mm, X=571mm, 180°회전 후 y_link 기준 +0.202m/-0.248m
+       stage_x=0.323, robot1_z=0.020, robot2_z=-0.010
+         → robot1 world(0.525, 0, 0.315), robot2 world(0.075, 0, 0.285) -->
+  <xacro:arg name="stage_x"      default="0.323"/>
+  <xacro:arg name="stage_y"      default="0.0"/>
+  <xacro:arg name="stage_y_init" default="0.0"/>   <!-- y선형모터 초기 위치 (joint origin 오프셋) -->
+  <xacro:arg name="robot1_z"     default="0.020"/>   <!-- robot1 마운트 z 오프셋 -->
+  <xacro:arg name="robot2_z"     default="-0.010"/>  <!-- robot2 마운트 z 오프셋 -->
+
+  <!-- ══════════════════════════════════════════════════════
+       X축 이동 조인트 & 링크
+       ══════════════════════════════════════════════════════ -->
+  <joint name="xy_stage_x_joint" type="prismatic">
+    <parent link="world"/>
+    <child  link="xy_stage_x_link"/>
+    <origin xyz="$(arg stage_x) $(arg stage_y) 0.0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <!-- 이동 범위 ±250mm, 힘 1kN, 속도 0.5m/s -->
+    <limit lower="-0.25" upper="0.25" effort="1000" velocity="0.5"/>
+    <dynamics damping="200.0" friction="50.0"/>
+  </joint>
+
+  <!-- X-stage 링크 (하단): table_y.stl 사용, 높이 0.155m -->
+  <link name="xy_stage_x_link">
+    <visual>
+      <!-- table_y: X=[0,652mm], Y=[0,155mm](height), Z=[0,670mm] → 바닥 z=0, 상면 z=0.155m -->
+      <origin xyz="-0.326 0.335 0.0" rpy="1.5708 0 0"/>
+      <geometry>
+        <mesh filename="file:///ros2_ws/src/rbpodo_ros2/rbpodo_description/meshes/xy_stage/table_y.stl"
+              scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="xy_stage_gray"><color rgba="0.55 0.55 0.55 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="-0.326 0.335 0.0" rpy="1.5708 0 0"/>
+      <geometry>
+        <mesh filename="file:///ros2_ws/src/rbpodo_ros2/rbpodo_description/meshes/xy_stage/table_y.stl"
+              scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="20.0"/>
+      <origin xyz="0 0 0.0775"/>
+      <inertia ixx="2.0" ixy="0" ixz="0" iyy="2.0" iyz="0" izz="2.0"/>
+    </inertial>
+  </link>
+
+  <!-- ══════════════════════════════════════════════════════
+       Y축 이동 조인트 & 링크  (X-stage 상면 z=0.155m 위)
+       ══════════════════════════════════════════════════════ -->
+  <joint name="xy_stage_y_joint" type="prismatic">
+    <parent link="xy_stage_x_link"/>
+    <child  link="xy_stage_y_link"/>
+    <origin xyz="0 $(arg stage_y_init) 0.155" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.25" upper="0.25" effort="1000" velocity="0.5"/>
+    <dynamics damping="200.0" friction="50.0"/>
+  </joint>
+
+  <!-- Y-stage 링크 (상단): table_x.stl 사용, 높이 0.225m  (yaw 180° 회전) -->
+  <link name="xy_stage_y_link">
+    <visual>
+      <!-- table_x 180° 회전: roll=90°+yaw=180° → URDF_X=-STL_X, URDF_Y=+STL_Z
+           X:[0,646]→offset+0.323  Z:[170,470]→offset-0.320  Y:[145,370]→offset-0.145 -->
+      <origin xyz="0.323 -0.320 -0.145" rpy="1.5708 0 3.14159"/>
+      <geometry>
+        <mesh filename="file:///ros2_ws/src/rbpodo_ros2/rbpodo_description/meshes/xy_stage/table_x.stl"
+              scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="xy_stage_gray"/>
+    </visual>
+    <collision>
+      <origin xyz="0.323 -0.320 -0.145" rpy="1.5708 0 3.14159"/>
+      <geometry>
+        <mesh filename="file:///ros2_ws/src/rbpodo_ros2/rbpodo_description/meshes/xy_stage/table_x.stl"
+              scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="25.0"/>
+      <origin xyz="0 0 0.1125"/>
+      <inertia ixx="2.5" ixy="0" ixz="0" iyy="2.5" iyz="0" izz="2.5"/>
+    </inertial>
+  </link>
+
+  <!-- ══════════════════════════════════════════════════════
+       로봇 마운트 기준점  (table_x.stl 플랫 장착면 Y=285mm)
+       z_in_y_link = -0.145 + 0.285 = 0.140m
+       world 기준: z = 0 + 0.155 + 0.140 = 0.295m  ← 박스와 동일 높이
+       범프(Y=285~370mm)는 로봇 link0 소켓 안으로 돌출
+       ══════════════════════════════════════════════════════ -->
+  <link name="xy_stage_top"/>
+  <joint name="xy_stage_top_joint" type="fixed">
+    <parent link="xy_stage_y_link"/>
+    <child  link="xy_stage_top"/>
+    <origin xyz="0 0 0.140" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 로봇1 마운트: x=+0.202m, z=robot1_z (launch에서 조정 가능) -->
+  <link name="xy_stage_robot1_mount"/>
+  <joint name="xy_stage_robot1_mount_joint" type="fixed">
+    <parent link="xy_stage_top"/>
+    <child  link="xy_stage_robot1_mount"/>
+    <origin xyz="0.202 0 $(arg robot1_z)" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 로봇2 마운트: x=-0.248m, z=robot2_z (launch에서 조정 가능) -->
+  <link name="xy_stage_robot2_mount"/>
+  <joint name="xy_stage_robot2_mount_joint" type="fixed">
+    <parent link="xy_stage_top"/>
+    <child  link="xy_stage_robot2_mount"/>
+    <origin xyz="-0.248 0 $(arg robot2_z)" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ══════════════════════════════════════════════════════
+       ros2_control 하드웨어 인터페이스 (Gazebo 시뮬레이션)
+       ══════════════════════════════════════════════════════ -->
+  <ros2_control name="xy_stage_hardware" type="system">
+    <hardware>
+      <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+    </hardware>
+    <joint name="xy_stage_x_joint">
+      <param name="initial_position">0.0</param>
+      <command_interface name="position">
+        <param name="min">-0.25</param>
+        <param name="max"> 0.25</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="xy_stage_y_joint">
+      <param name="initial_position">0.0</param>
+      <command_interface name="position">
+        <param name="min">-0.25</param>
+        <param name="max"> 0.25</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+
+</robot>
