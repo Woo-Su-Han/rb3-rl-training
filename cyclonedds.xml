@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  CycloneDDS 설정: WSL2 Docker 컨테이너 간 통신용
+  - 멀티캐스트 비활성화 (WSL2에서 신뢰 불가)
+  - localhost 유니캐스트 피어 디스커버리로 강제
+  - Linux: host 네트워크 컨테이너 간 localhost 피어
+  - Docker Desktop: 학습 컨테이너는 compose 의 network_mode: service:gazebo 권장 (Gazebo와 동일 netns)
+-->
+<CycloneDDS>
+  <Domain>
+    <General>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <Peers>
+        <Peer Address="localhost"/>
+      </Peers>
+      <ParticipantIndex>auto</ParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

@@ -48,10 +48,20 @@
 
       <xacro:property name="limit" value="${props.limit}" />
       <limit lower="${limit.lower}" upper="${limit.upper}" effort="${limit.effort}" velocity="${limit.velocity}" />
+      <!-- damping=200: 컨트롤러 로드 전 중력에 의한 자연 낙하 속도를 충분히 억제함.
+           springReference=0 스프링은 HOME_Q([0,0,-0.79,0,-2.36,0])에서 elbow/wrist2를
+           1000 N·m/rad 힘으로 0방향으로 잡아당겨 가제보만 켜도 로봇이 튀는 원인이 됨 → 제거 -->
+      <dynamics damping="200.0" friction="10.0"/>
     </joint>
   </xacro:macro>
 
-  <xacro:macro name="rb_6dof" params="model_id prefix='' tcp_name='tcp' tcp_xyz='0 0 0' tcp_rpy='0 0 0'">
+  <!-- tcp 링크: 기본은 빈 링크(FK TCP 프레임). tcp_gripper_visual=1 이면 그리퍼 STL 시각화.
+       tcp_gripper_collision=1 이면 동일 메시 충돌(Gazebo 물리). 0 이면 시각만·테이블 관통. -->
+  <xacro:macro name="rb_6dof" params="model_id prefix='' tcp_name='tcp' tcp_xyz='0 0 0' tcp_rpy='0 0 0'
+    tcp_gripper_visual:=0 tcp_gripper_collision:=1
+    tcp_gripper_mesh:='file://$(find rbpodo_description)/meshes/gripper/wafer_gripper.stl'
+    tcp_gripper_xyz='0 0 0' tcp_gripper_rpy='0 0 0' tcp_gripper_scale='0.001 0.001 0.001'
+    tcp_place_tool_visual:=0 tcp_place_gripper_length:=0.21 tcp_place_weatherstrip_length:=0.40 tcp_place_weatherstrip_sag:=0.02">
     <link name="${prefix}link0">
       <inertial>
         <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -68,7 +78,153 @@
     <xacro:link name="${prefix}link4" base_name="link4" />
     <xacro:link name="${prefix}link5" base_name="link5" />
     <xacro:link name="${prefix}link6" base_name="link6" />
-    <link name="${prefix}${tcp_name}" />
+    <link name="${prefix}${tcp_name}">
+      <xacro:if value="${tcp_gripper_visual == 1 or tcp_gripper_visual == '1'}">
+        <visual>
+          <origin xyz="${tcp_gripper_xyz}" rpy="${tcp_gripper_rpy}" />
+          <geometry>
+            <mesh filename="${tcp_gripper_mesh}" scale="${tcp_gripper_scale}" />
+          </geometry>
+          <material name="${prefix}gripper_visual_mat">
+            <color rgba="0.45 0.47 0.52 1.0"/>
+          </material>
+        </visual>
+        <xacro:if value="${tcp_gripper_collision == 1 or tcp_gripper_collision == '1'}">
+        <collision>
+          <origin xyz="${tcp_gripper_xyz}" rpy="${tcp_gripper_rpy}" />
+          <geometry>
+            <mesh filename="${tcp_gripper_mesh}" scale="${tcp_gripper_scale}" />
+          </geometry>
+        </collision>
+        </xacro:if>
+        <inertial>
+          <origin xyz="0 0 0" rpy="0 0 0"/>
+          <mass value="0.12"/>
+          <inertia ixx="0.00008" ixy="0" ixz="0" iyy="0.00008" iyz="0" izz="0.00008"/>
+        </inertial>
+      </xacro:if>
+      <xacro:if value="${tcp_place_tool_visual == 1 or tcp_place_tool_visual == '1'}">
+        <!-- PLACE 학습용 visual-only 툴: TCP +Z 방향 그리퍼, 끝에는 local Y축 40cm 웨더스트립.
+             물리 collision은 Python FK 모델에서 계산하므로 Gazebo에는 시각화만 둔다. -->
+        <visual name="${prefix}place_gripper_mount_visual">
+          <origin xyz="0 0 0.035" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.090 0.045 0.070"/>
+          </geometry>
+          <material name="${prefix}place_gripper_mount_mat">
+            <color rgba="0.55 0.56 0.54 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}place_gripper_left_finger_visual">
+          <origin xyz="-0.030 0 ${tcp_place_gripper_length * 0.5}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.018 0.024 ${tcp_place_gripper_length}"/>
+          </geometry>
+          <material name="${prefix}place_gripper_finger_mat">
+            <color rgba="0.10 0.10 0.09 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}place_gripper_right_finger_visual">
+          <origin xyz="0.030 0 ${tcp_place_gripper_length * 0.5}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.018 0.024 ${tcp_place_gripper_length}"/>
+          </geometry>
+          <material name="${prefix}place_gripper_finger_mat">
+            <color rgba="0.10 0.10 0.09 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}place_gripper_pad_visual">
+          <origin xyz="0 0 ${tcp_place_gripper_length}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.100 0.052 0.045"/>
+          </geometry>
+          <material name="${prefix}place_gripper_pad_mat">
+            <color rgba="0.88 0.86 0.72 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_n4">
+          <origin xyz="0 ${-0.444444444 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.790123457 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_n3">
+          <origin xyz="0 ${-0.333333333 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.444444444 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_n2">
+          <origin xyz="0 ${-0.222222222 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.197530864 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_n1">
+          <origin xyz="0 ${-0.111111111 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.049382716 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_0">
+          <origin xyz="0 0 ${tcp_place_gripper_length}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_p1">
+          <origin xyz="0 ${0.111111111 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.049382716 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_p2">
+          <origin xyz="0 ${0.222222222 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.197530864 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_p3">
+          <origin xyz="0 ${0.333333333 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.444444444 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+        <visual name="${prefix}weatherstrip_visual_p4">
+          <origin xyz="0 ${0.444444444 * tcp_place_weatherstrip_length} ${tcp_place_gripper_length + 0.790123457 * tcp_place_weatherstrip_sag}" rpy="0 0 0"/>
+          <geometry>
+            <box size="0.026 ${tcp_place_weatherstrip_length / 9.0} 0.026"/>
+          </geometry>
+          <material name="${prefix}weatherstrip_mat">
+            <color rgba="0.005 0.005 0.004 1.0"/>
+          </material>
+        </visual>
+      </xacro:if>
+    </link>
 
     <xacro:joint name="${prefix}base"     base_name="base"     prefix="${prefix}" />
     <xacro:joint name="${prefix}shoulder" base_name="shoulder" prefix="${prefix}" />

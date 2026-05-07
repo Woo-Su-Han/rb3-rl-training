@@ -17,12 +17,85 @@ robot_fk_rb3.py — rb3_730es_u 6-DOF 정기구학 및 셀프 충돌 유틸리�
 """
 
 from __future__ import annotations
+
+import re
+from pathlib import Path
+
 import numpy as np
 
+# rb3_730es_u URDF(xacro)는 joint.yaml의 limit를 그대로 씀 (rbpodo_description/robots/rb3_730es_u/joint.yaml).
+_JOINT_ORDER = ("base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3")
+# joint.yaml에 max_acceleration이 없음 → 환경에서 쓰던 discrete smooth 비율을 Δq 스텝 상한에 그대로 사용.
+DEFAULT_DDQ_TO_DQ_STEP_RATIO = 6.0 / 5.0
 
-JOINT_LIMITS = np.array(
-    [[-np.pi, np.pi]] * 6, dtype=np.float32
-)
+
+def _rb3_joint_yaml_path() -> Path:
+    # .../src/rbpodo_rl/rbpodo_rl/envs/robot_fk_rb3.py → repo 루트의 sibling `rbpodo_ros2` 찾기
+    src_dir = Path(__file__).resolve().parents[3]
+    return src_dir / "rbpodo_ros2" / "rbpodo_description" / "robots" / "rb3_730es_u" / "joint.yaml"
+
+
+def _load_rb3_joint_limits_and_velocity() -> tuple[np.ndarray, np.ndarray]:
+    """joint.yaml에서 (JOINT_LIMITS (6,2), max velocity (6,) [rad/s]). 실패 시 보수적 폴백."""
+    fallback_lim = np.array([[-np.pi, np.pi]] * 6, dtype=np.float32)
+    fallback_vel = np.full(6, 3.14, dtype=np.float32)
+    path = _rb3_joint_yaml_path()
+    if not path.is_file():
+        return fallback_lim.copy(), fallback_vel.copy()
+    text = path.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        data = yaml.safe_load(text)
+        lim = np.zeros((6, 2), dtype=np.float32)
+        vel = np.zeros(6, dtype=np.float32)
+        for i, name in enumerate(_JOINT_ORDER):
+            block = data[name]
+            lo = float(block["limit"]["lower"])
+            hi = float(block["limit"]["upper"])
+            v = float(block["limit"]["velocity"])
+            lim[i, 0], lim[i, 1] = lo, hi
+            vel[i] = v
+        return lim, vel
+    except Exception:
+        pass
+    lowers = [float(x) for x in re.findall(r"(?m)^\s+lower:\s*([-\d.eE+]+)\s*$", text)]
+    uppers = [float(x) for x in re.findall(r"(?m)^\s+upper:\s*([-\d.eE+]+)\s*$", text)]
+    vels = [float(x) for x in re.findall(r"(?m)^\s+velocity:\s*([-\d.eE+]+)\s*$", text)]
+    if len(lowers) != 6 or len(uppers) != 6 or len(vels) != 6:
+        return fallback_lim.copy(), fallback_vel.copy()
+    lim = np.stack([np.array(lowers, dtype=np.float32), np.array(uppers, dtype=np.float32)], axis=1)
+    return lim, np.array(vels, dtype=np.float32)
+
+
+JOINT_LIMITS, JOINT_VELOCITY_MAX_RAD_S = _load_rb3_joint_limits_and_velocity()
+
+
+def rb3_dq_step_caps_from_urdf(step_sleep: float) -> tuple[float, float]:
+    """URDF joint limit velocity [rad/s] × 스텝 시간 → 어깨군/손목군별 한 스텝 최대 |Δq| [rad]."""
+    dt = float(step_sleep)
+    v = JOINT_VELOCITY_MAX_RAD_S
+    return float(np.min(v[:3]) * dt), float(np.min(v[3:]) * dt)
+
+
+def rb3_resolve_step_dq_ddq(
+    step_sleep: float,
+    dq_max_pos: float | None,
+    dq_max_ori: float | None,
+    ddq_max_pos: float | None,
+    ddq_max_ori: float | None,
+) -> tuple[float, float, float, float]:
+    """None 이면 URDF 속도 기반 스텝 상한; ddq None 이면 DEFAULT_DDQ_TO_DQ_STEP_RATIO × 확정된 dq."""
+    cap_pos, cap_ori = rb3_dq_step_caps_from_urdf(step_sleep)
+    if dq_max_pos is None:
+        dq_max_pos = cap_pos
+    if dq_max_ori is None:
+        dq_max_ori = cap_ori
+    if ddq_max_pos is None:
+        ddq_max_pos = DEFAULT_DDQ_TO_DQ_STEP_RATIO * float(dq_max_pos)
+    if ddq_max_ori is None:
+        ddq_max_ori = DEFAULT_DDQ_TO_DQ_STEP_RATIO * float(dq_max_ori)
+    return float(dq_max_pos), float(dq_max_ori), float(ddq_max_pos), float(ddq_max_ori)
 
 # ── 기본 변환 행렬 ──────────────────────────────────────────────────
 
@@ -116,6 +189,81 @@ def fk_full(q: np.ndarray) -> tuple:
     pts_tran     = polyline_pts.copy()
 
     return T07, joints, pts_tran, polyline_pts
+
+
+# ── TCP Jacobian / 조작도 (특이점 회피용) ───────────────────────────
+
+def tcp_linear_jacobian_numeric(
+    q: np.ndarray,
+    eps: float = 1e-5,
+    p_tcp: np.ndarray | None = None,
+) -> np.ndarray:
+    """TCP 위치(3)에 대한 수치 Jacobian ∂p_tcp/∂q → (3, 6) [m/rad].
+
+    p_tcp: 이미 계산된 TCP 위치 (3,)이면 fk_full(q) 1회 생략.
+    """
+    q = np.asarray(q, dtype=float).flatten()
+    if q.shape[0] != 6:
+        raise ValueError("q must be (6,)")
+    if p_tcp is None:
+        p0 = fk_full(q)[0][:3, 3].astype(np.float64)
+    else:
+        p0 = np.asarray(p_tcp, dtype=np.float64).reshape(3)
+    J = np.zeros((3, 6), dtype=np.float64)
+    for i in range(6):
+        dq = np.zeros(6, dtype=np.float64)
+        dq[i] = eps
+        p1 = fk_full(q + dq)[0][:3, 3].astype(np.float64)
+        J[:, i] = (p1 - p0) / eps
+    return J
+
+
+def tcp_manipulability_mu(
+    q: np.ndarray,
+    eps: float = 1e-5,
+    p_tcp: np.ndarray | None = None,
+) -> float:
+    """Yoshikawa 조작도(위치만): μ = sqrt(det(J J^T)).
+
+    J는 (3,6). μ가 작을수록 특이점 근처(팔 완전 펼침, 손목 특이 등).
+    """
+    J = tcp_linear_jacobian_numeric(q, eps=eps, p_tcp=p_tcp)
+    det_g = float(np.linalg.det(J @ J.T))
+    if det_g <= 0.0:
+        return 0.0
+    return float(np.sqrt(det_g))
+
+
+def solve_tcp_position_ik_dls(
+    target_p: np.ndarray,
+    q_seed: np.ndarray,
+    *,
+    max_iters: int = 150,
+    pos_tol: float = 4e-3,
+    damping: float = 8e-3,
+    step_scale: float = 0.9,
+    eps_jac: float = 1e-5,
+) -> np.ndarray:
+    """TCP 위치만 맞추는 damped least-squares IK. 자세는 시드에서 자연스럽게 따라감.
+
+    관절 한계는 매 스텝 클립. PLACE 에서 빨간 구(G1) 위치로 에피소드 시작할 때 사용.
+    """
+    q = np.asarray(q_seed, dtype=np.float64).reshape(6).copy()
+    p_tgt = np.asarray(target_p, dtype=np.float64).reshape(3)
+    lo = JOINT_LIMITS[:, 0].astype(np.float64)
+    hi = JOINT_LIMITS[:, 1].astype(np.float64)
+    lam2 = float(damping) ** 2
+    for _ in range(int(max_iters)):
+        T07 = fk_full(q)[0]
+        p = np.asarray(T07[:3, 3], dtype=np.float64).reshape(3)
+        e = p_tgt - p
+        if float(np.linalg.norm(e)) <= float(pos_tol):
+            break
+        J = tcp_linear_jacobian_numeric(q, eps=float(eps_jac), p_tcp=p)
+        JJt = J @ J.T
+        dq = J.T @ np.linalg.solve(JJt + lam2 * np.eye(3), e)
+        q = np.clip(q + float(step_scale) * dq, lo, hi)
+    return q.astype(np.float32)
 
 
 # ── 이산화 ─────────────────────────────────────────────────────────

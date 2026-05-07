@@ -1,24 +1,31 @@
 # =========================================================================
-# rbpodo_rl docker-compose
+# rbpodo_rl docker-compose — 테이블 Reach + 장애물 회피 학습
+#
+# 커리큘럼: RT1 → RT2 → RT3
+#   RT1  고정 시작, 테이블2 가장자리 목표 (y_delta 0.12→0.25)
+#   RT2  랜덤 시작, 테이블2 전체 영역
+#   RT3  랜덤 시작, 테이블1+2 모두, 더 넓은 목표 반경
 #
 # 서비스:
-#   gazebo         — Gazebo + ROS2 컨트롤러 실행 (GUI 포함)
-#   train          — P1 학습 100k (sr>=0.95 시 목표 전환)
-#   train-p2       — P2 학습 100k (--run-path/--ckpt 지정 필요)
-#   train-p3       — P3 학습 150k (--run-path/--ckpt 지정 필요)
-#   train-her      — HER 학습 (Gazebo 연결)
-#   train-her-noros— HER 학습 (Gazebo 없이 FK 시뮬레이션)
-#   train-noros    — Gazebo 없이 FK 시뮬레이션만 (테스트용)
+#   gazebo       — Gazebo + ROS2 컨트롤러 실행 (GUI 포함)
+#   train-rt1    — RT1 학습 500k
+#   train-rt2    — RT2 학습 600k (RT1_RUN_PATH 지정)
+#   train-rt3    — RT3 학습 600k (RT2_RUN_PATH 지정, 넓은 반경)
+#   train-noros  — Gazebo 없이 FK 시뮬레이션만 (테스트/디버그용)
+#   tensorboard  — TensorBoard 서버 (localhost:6006)
 #
 # 실행 예:
-#   # P1 (50k): Gazebo + 학습
-#   docker compose up gazebo train
+#   docker compose up gazebo train-rt1
+#   RT2는 기본으로 아래 RT1 런의 final_model.zip 이어서 학습 (RT2_CKPT 로 덮어쓰기 가능)
+#   RT1_RUN_PATH=runs/sac_RT1_seed42_xxx docker compose run --rm train-rt2
+#   RT2_RUN_PATH=runs/sac_RT2_seed42_xxx docker compose run --rm train-rt3
+#   PLACE: 기본은 --resume + PLACE_CKPT. obs 차원 다른 구 모델은 로드 불가 → 새 학습:
+#   PLACE_SCRATCH=1 docker compose run --rm train-place
+#   docker compose up gazebo && docker compose run --rm train-place
 #
-#   # P2 (100k): P1 완료 후
-#   P1_RUN_PATH=runs/sac_P1_seed123_20260318_120000 docker compose run --rm train-p2
-#
-#   # P3 (150k): P2 완료 후
-#   P2_RUN_PATH=runs/sac_P2_seed123_20260318_130000 docker compose run --rm train-p3
+# Docker Desktop(Windows/Mac): x-base 의 network_mode: host 는 컨테이너마다 분리되어
+#   ROS2 DDS(localhost 피어)가 Gazebo↔학습 컨테이너에 안 붙을 수 있음.
+#   train-* / test 는 network_mode: service:gazebo 로 Gazebo 와 동일 네트워크 스택 사용.
 # =========================================================================
 
 x-base: &base
@@ -26,22 +33,37 @@ x-base: &base
   environment:
     - DISPLAY=${DISPLAY:-:0}
     - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-    - PYTHONUNBUFFERED=1  # 학습 로그 실시간 출력
+    - CYCLONEDDS_URI=file:///ros2_ws/cyclonedds.xml
+    - ROS_LOCALHOST_ONLY=1
+    - PYTHONUNBUFFERED=1
     - ROS_DOMAIN_ID=0
     - LIBGL_ALWAYS_SOFTWARE=1
     - MESA_GL_VERSION_OVERRIDE=3.3
-    # rbpodo_rl 앞에 두고, ROS2(rclpy) 경로는 entrypoint/setup.bash에서 추가됨
     - PYTHONPATH=/ros2_ws/src/rbpodo_rl
+    # train-rt2/rt3 전용 (다른 서비스에서는 무시됨)
+    - RT1_RUN_PATH=${RT1_RUN_PATH:-runs/sac_RT1_seed42_20260414_055213}
+    - RT2_CKPT=${RT2_CKPT:-}
+    - RT2_RUN_PATH=${RT2_RUN_PATH:-runs/sac_RT2_seed42_20260415_002427}
+    - RT3_CKPT=${RT3_CKPT:-}
+    - PLACE_CKPT=${PLACE_CKPT:-/ros2_ws/runs/sac_RT2_seed42_20260409_011747/best_model/best_model.zip}
+    - PLACE_TOTAL_STEPS=${PLACE_TOTAL_STEPS:-400000}
+    - PLACE_SCRATCH=${PLACE_SCRATCH:-0}
+    # test 전용 (다른 서비스에서는 무시됨)
+    - EVAL_CKPT=${EVAL_CKPT:-runs/sac_RT1_seed42_00000000_000000/final_model.zip}
+    - EVAL_STAGE=${EVAL_STAGE:-RT1}
+    - EVAL_EPISODES=${EVAL_EPISODES:-100}
+    - EVAL_SEED=${EVAL_SEED:-0}
+    # Gazebo 준비 대기 (초): Gazebo 방금 시작=93 / 이미 완전히 로드=0
+    - EVAL_WAIT_SEC=${EVAL_WAIT_SEC:-93}
+    # train.py: /joint_states 첫 수신 대기 (초). Gazebo 느리면 60 등
+    - JOINT_STATES_WAIT_SEC=${JOINT_STATES_WAIT_SEC:-45}
   volumes:
-    # 호스트의 runs/ 폴더를 마운트해서 학습 결과 저장
     - ./runs:/ros2_ws/runs
-    # RL 소스 마운트 → Python 수정 시 재빌드 불필요
     - ./src/rbpodo_rl:/ros2_ws/src/rbpodo_rl
-    # Gazebo 모델(테이블 등) 마운트 → model://table_1 로드
     - ./src/rbpodo_gazebo:/ros2_ws/src/rbpodo_gazebo
-    # 비교 스크립트
+    - ./src/rbpodo_ros2:/ros2_ws/src/rbpodo_ros2
     - ./scripts:/ros2_ws/scripts
-    # X11 소켓 (Gazebo GUI용)
+    - ./cyclonedds.xml:/ros2_ws/cyclonedds.xml:ro
     - /tmp/.X11-unix:/tmp/.X11-unix:rw
   network_mode: host
 
@@ -54,15 +76,18 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: rbpodo_gazebo
+    restart: unless-stopped
     command: >
       bash -c "
         ros2 launch rbpodo_gazebo rb3_gazebo.launch.py
       "
 
-  # ── Gazebo 연결 학습: P1(10k) → P2(100k) → P3(150k) 순차
-  train:
+  # ── RT1 학습 (500k): 고정 시작, 테이블 가장자리 목표 ──────────────────
+  # Obs 26D | 목표: 테이블 위 y_delta 0.12→0.25m | 자기/외부 장애물 회피
+  train-rt1:
     <<: *base
-    container_name: rbpodo_train
+    container_name: rbpodo_train_rt1
+    network_mode: "service:gazebo"
     depends_on:
       - gazebo
     command: >
@@ -73,21 +98,21 @@ services:
         echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
         sleep 90 &&
         cd /ros2_ws &&
-        pip3 install 'numpy<2' -q 2>/dev/null || true &&
-        echo '[INFO] P1 학습: 100k 스텝 (sr>=0.95 시 목표 전환)' &&
-        python3 src/rbpodo_rl/rbpodo_rl/train.py --stage P1 --total-steps 100000 --save-freq 20000 --eval-final-only --eval-no-ros
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
+        echo '[INFO] RT1 학습: 500k 스텝 (테이블 가장자리, 고정 시작)' &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --stage RT1 --total-steps 500000 --save-freq 50000 --seed 42 --eval-freq 50000 --eval-no-ros
       "
 
-  # ── P2 학습 (100k) — P1_RUN_PATH=runs/sac_P1_xxx 지정 후 실행
-  # P2_CKPT로 체크포인트 오버라이드 가능 (예: final_model.zip 사용 시)
-  train-p2:
+  # ── RT2 학습 (600k): 랜덤 시작, 전체 테이블 영역 ─────────────────────
+  # RT1_RUN_PATH: RT1 결과 폴더 → 기본 체크포인트 $RT1_RUN_PATH/final_model.zip
+  # RT2_CKPT: 지정 시 해당 .zip 우선 (미지정 시 final_model)
+  # RT2 결과는 별도 폴더 자동 생성: runs/sac_RT2_seed42_YYYYMMDD_HHMMSS/
+  train-rt2:
     <<: *base
-    container_name: rbpodo_train_p2
+    container_name: rbpodo_train_rt2
+    network_mode: "service:gazebo"
     depends_on:
       - gazebo
-    environment:
-      - P1_RUN_PATH=${P1_RUN_PATH:-runs/sac_P1_seed_0_00000000_000000}
-      - P2_CKPT=${P2_CKPT:-}
     command: >
       bash -c "
         . /opt/ros/humble/setup.bash &&
@@ -96,22 +121,19 @@ services:
         echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
         sleep 90 &&
         cd /ros2_ws &&
-        pip3 install 'numpy<2' -q 2>/dev/null || true &&
-        CKPT=\"$${P2_CKPT:-$$P1_RUN_PATH/best_model/best_model.zip}\" &&
-        echo '[INFO] P2 체크포인트:' \"$$CKPT\" &&
-        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage P2 --run-path \"$$P1_RUN_PATH\" --ckpt \"$$CKPT\" --total-steps 100000 --save-freq 20000 --eval-final-only --eval-no-ros
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
+        CKPT=\"$${RT2_CKPT:-$$RT1_RUN_PATH/final_model.zip}\" &&
+        echo '[INFO] RT2 체크포인트:' \"$$CKPT\" &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage RT2 --ckpt \"$$CKPT\" --total-steps 600000 --save-freq 50000 --seed 42 --eval-freq 50000 --eval-no-ros
       "
 
-  # ── P3 학습 (150k) — P2_RUN_PATH 또는 P1 run 경로 지정
-  # P3_CKPT로 체크포인트 오버라이드 가능 (P1 final_model.zip 사용 시)
-  train-p3:
+  # ── PLACE 학습: demo7 목표1→목표2 (기본 이어학습). PLACE_SCRATCH=1 이면 체크포인트 없이 새 SAC.
+  train-place:
     <<: *base
-    container_name: rbpodo_train_p3
+    container_name: rbpodo_train_place
+    network_mode: "service:gazebo"
     depends_on:
       - gazebo
-    environment:
-      - P2_RUN_PATH=${P2_RUN_PATH:-runs/sac_P2_seed_0_00000000_000000}
-      - P3_CKPT=${P3_CKPT:-}
     command: >
       bash -c "
         . /opt/ros/humble/setup.bash &&
@@ -120,44 +142,37 @@ services:
         echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
         sleep 90 &&
         cd /ros2_ws &&
-        pip3 install 'numpy<2' -q 2>/dev/null || true &&
-        CKPT=\"$${P3_CKPT:-$$P2_RUN_PATH/best_model/best_model.zip}\" &&
-        echo '[INFO] P3 체크포인트:' \"$$CKPT\" &&
-        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage P3 --run-path \"$$P2_RUN_PATH\" --ckpt \"$$CKPT\" --total-steps 150000 --save-freq 30000 --eval-final-only --eval-no-ros
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
+        if [ \"$$PLACE_SCRATCH\" = \"1\" ]; then
+          echo '[INFO] PLACE 새 학습 (관측 차원 맞는 SAC만, --resume 없음)';
+          python3 src/rbpodo_rl/rbpodo_rl/train.py --stage PLACE --total-steps $$PLACE_TOTAL_STEPS --save-freq 50000 --seed 42 --eval-freq 50000 --eval-no-ros;
+        else
+          echo '[INFO] PLACE --resume 체크포인트:' \"$$PLACE_CKPT\";
+          python3 src/rbpodo_rl/rbpodo_rl/train.py --stage PLACE --resume --ckpt \"$$PLACE_CKPT\" --total-steps $$PLACE_TOTAL_STEPS --save-freq 50000 --seed 42 --eval-freq 50000 --eval-no-ros;
+        fi
       "
 
-  # ── HER 학습 (Gazebo 연결) ──────────────────────────────────────────────
-  train-her:
+  # ── RT3 학습 (600k): 랜덤 시작, 테이블 1+2, 더 넓은 목표 반경 ──────────
+  # RT2_RUN_PATH: RT2 결과 폴더 (best_model 로드)
+  # 시작 위치 충돌 에피소드는 자동 제외 (skip_start_collision=True)
+  train-rt3:
     <<: *base
-    container_name: rbpodo_train_her
+    container_name: rbpodo_train_rt3
+    network_mode: "service:gazebo"
     depends_on:
       - gazebo
     command: >
       bash -c "
+        . /opt/ros/humble/setup.bash &&
+        . /ros2_ws/install/setup.bash 2>/dev/null || true &&
+        export PYTHONPATH=/ros2_ws/src/rbpodo_rl:$$PYTHONPATH &&
         echo '[INFO] Gazebo 준비 대기 중 (90초)...' &&
         sleep 90 &&
         cd /ros2_ws &&
-        pip3 install 'numpy<2' -q 2>/dev/null || true &&
-        python3 src/rbpodo_rl/rbpodo_rl/train.py \
-          --her \
-          --total-steps 300000 \
-          --save-freq 50000 \
-          --eval-freq 10000
-      "
-
-  # ── HER 학습 (Gazebo 없이 FK 시뮬레이션) ─────────────────────────────────
-  train-her-noros:
-    <<: *base
-    container_name: rbpodo_train_her_noros
-    command: >
-      bash -c "
-        cd /ros2_ws &&
-        python3 src/rbpodo_rl/rbpodo_rl/train.py \
-          --her \
-          --no-ros \
-          --total-steps 300000 \
-          --save-freq 50000 \
-          --eval-freq 10000
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
+        CKPT=\"$${RT3_CKPT:-$$RT2_RUN_PATH/best_model/best_model.zip}\" &&
+        echo '[INFO] RT3 체크포인트:' \"$$CKPT\" &&
+        python3 src/rbpodo_rl/rbpodo_rl/train.py --resume --stage RT3 --run-path \"$$RT2_RUN_PATH\" --ckpt \"$$CKPT\" --total-steps 600000 --save-freq 50000 --seed 42 --eval-freq 50000 --eval-no-ros
       "
 
   # ── FK 시뮬레이션만 (Gazebo 불필요) ────────────────────────────────────
@@ -167,30 +182,58 @@ services:
     command: >
       bash -c "
         cd /ros2_ws &&
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
         python3 src/rbpodo_rl/rbpodo_rl/train.py \
+          --stage RT1 \
           --no-ros \
-          --reward-mode P \
-          --auto-advance \
-          --total-steps 700000 \
+          --total-steps 500000 \
           --save-freq 50000 \
-          --eval-freq 10000
+          --eval-freq 20000 \
+          --seed 42
       "
 
-  # ── 바닥 충돌 전/후 비교 그래프 생성 ─────────────────────────────────────
-  compare:
+  # ── 테스트 전용 (test.py 사용, 학습 없이 N 에피소드 평가) ──────────────
+  # 사용법:
+  #   먼저 Gazebo를 별도로 시작: docker compose up -d gazebo
+  #   Gazebo 완전 로드 후 (~95초):
+  #   EVAL_CKPT=runs/sac_RT1_.../final_model.zip docker compose run --rm test
+  #   EVAL_CKPT=<path> EVAL_STAGE=RT2 EVAL_EPISODES=50 docker compose run --rm test
+  test:
     <<: *base
-    container_name: rbpodo_compare
-    volumes:
-      - ./runs:/ros2_ws/runs
-      - ./scripts:/ros2_ws/scripts
+    network_mode: "service:gazebo"
+    depends_on:
+      - gazebo
     command: >
-      bash -c "cd /ros2_ws && pip3 install tensorboard matplotlib -q 2>/dev/null || true &&
-        python3 scripts/compare_runs.py --before runs/sac_P_seed1692555210_20260313_014924 --after runs/sac_P_seed1716117109_20260313_082206 --out runs/ground_contact_comparison.png"
+      bash -c "
+        . /opt/ros/humble/setup.bash &&
+        . /ros2_ws/install/setup.bash 2>/dev/null || true &&
+        export PYTHONPATH=/ros2_ws/src/rbpodo_rl:$$PYTHONPATH &&
+        sleep $$EVAL_WAIT_SEC &&
+        sleep 5 &&
+        echo '[진단] 활성 노드:' &&
+        ros2 node list 2>&1 | grep -E 'joint|state|rl_' || echo '(노드 없음)' &&
+        echo '[진단] /joint_states Publisher 수:' &&
+        ros2 topic info /joint_states 2>&1 | grep -E 'Publisher|Subscription' &&
+        echo '[진단] 메시지 직접 수신 (10초):' &&
+        timeout 10 ros2 topic echo /joint_states --once --no-arr 2>&1 | head -8 && echo '(수신 성공)' || echo '(CLI 수신 실패)' &&
+        cd /ros2_ws &&
+        pip3 install 'numpy<2' scipy -q 2>/dev/null || true &&
+        python3 src/rbpodo_rl/rbpodo_rl/test.py --ckpt \"$$EVAL_CKPT\" --stage \"$$EVAL_STAGE\" --episodes $$EVAL_EPISODES --seed $$EVAL_SEED
+      "
 
   # ── TensorBoard ────────────────────────────────────────────────────────
+  # Windows Docker Desktop: x-base의 network_mode: host 는 포트 매핑을 깨뜨림.
+  # tensorboard 만 bridge + ports 로 노출 (localhost:6006 접속 가능).
   tensorboard:
-    <<: *base
+    image: rbpodo_rl:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: rbpodo_tensorboard
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./runs:/ros2_ws/runs
     ports:
       - "6006:6006"
     command: >

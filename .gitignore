@@ -10,9 +10,26 @@ log/
 **/*.egg-info/
 dist/
 .eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
 
 # 학습 결과 (용량이 크므로 제외; 공유하려면 runs/ 제거)
 runs/
+*.tfevents.*
+events.out.tfevents.*
+*.npz
+*.pkl
+
+# ROS/Gazebo 로컬 실행 산출물
+rosbag2_*/
+*.db3
+*.mcap
+.gazebo/
 
 # IDE
 .vscode/
@@ -22,6 +39,12 @@ runs/
 # OS
 .DS_Store
 Thumbs.db
+
+# 로컬 설정/비밀값
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
 
 # 개발용 실험 코드 (GitHub에 올리지 않음)
 Code_fk_3 dof/

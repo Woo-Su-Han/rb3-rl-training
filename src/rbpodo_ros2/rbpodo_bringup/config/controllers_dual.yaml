@@ -11,6 +11,9 @@ controller_manager:
     rb3_2_joint_trajectory_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
+    xy_stage_controller:
+      type: position_controllers/JointGroupPositionController
+
 
 rb3_1_joint_trajectory_controller:
   ros__parameters:
@@ -58,3 +61,15 @@ rb3_2_joint_trajectory_controller:
     constraints:
       stopped_velocity_tolerance: 0.01
       goal_time: 0.0
+
+
+xy_stage_controller:
+  ros__parameters:
+    joints:
+      - xy_stage_x_joint
+      - xy_stage_y_joint
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity

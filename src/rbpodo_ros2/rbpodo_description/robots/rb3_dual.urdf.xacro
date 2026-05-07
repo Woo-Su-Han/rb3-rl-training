@@ -6,12 +6,10 @@
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="rb3_dual">
 
-  <xacro:include filename="$(find rbpodo_description)/robots/rb_6dof.xacro" />
-  <xacro:include filename="$(find rbpodo_description)/robots/rb_6dof.ros2_control.xacro" />
-
-  <!-- 로봇 간 거리 (m) -->
-  <xacro:arg name="robot2_x" default="1.5"/>
-  <xacro:arg name="robot2_y" default="0.0"/>
+  <!-- Docker 학습/시뮬에서는 /ros2_ws/src 가 bind mount 되므로 source xacro를 직접 include해야
+       rebuild 없이 PLACE gripper/weatherstrip visual 변경이 Gazebo에 반영된다. -->
+  <xacro:include filename="/ros2_ws/src/rbpodo_ros2/rbpodo_description/robots/rb_6dof.xacro" />
+  <xacro:include filename="/ros2_ws/src/rbpodo_ros2/rbpodo_description/robots/rb_6dof.ros2_control.xacro" />
 
   <!-- 컨트롤러 파라미터 파일 (launch에서 주입) -->
   <xacro:arg name="params_file" default=""/>
@@ -25,29 +23,46 @@
   <xacro:property name="wrist2_tc"   value="${0.055 * 100}" />
   <xacro:property name="wrist3_tc"   value="${0.055 * 100}" />
 
-  <!-- 공통 월드 링크 (두 로봇이 함께 고정됨) -->
+  <!-- 공통 월드 링크 -->
   <link name="world"/>
 
-  <!-- ===== Robot 1 (rb3_1_) at (0, 0, 0) ===== -->
+  <!-- ================================================================
+       XY 선형 스테이지 — 소스 절대 경로로 include
+       (install 심볼릭 링크 불필요, volume-mount 경로 직접 참조)
+       stage_x=0.300 → robot1 world_x=0.525, robot2 world_x=0.075
+       ================================================================ -->
+  <xacro:include filename="/ros2_ws/src/rbpodo_ros2/rbpodo_description/robots/xy_linear_stage.urdf.xacro"/>
+
+  <!-- ===== Robot 1 (rb3_1_): XY 스테이지 robot1_mount 위 ===== -->
   <joint name="rb3_1_world_joint" type="fixed">
-    <origin xyz="0.0 0.0 0" rpy="0 0 0"/>
-    <parent link="world"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="xy_stage_robot1_mount"/>
     <child link="rb3_1_link0"/>
   </joint>
 
+  <!-- 학습 로봇(rb3_1): Gazebo 물리 collision은 끄고, PLACE용 그리퍼/웨더스트립은 visual-only.
+       FK/RL 충돌·자가는 Python에서 21cm 그리퍼 + 중앙 grasp, 양끝 2cm 처진 40cm 웨더스트립 대표점으로 계산. -->
   <xacro:rb_6dof
       model_id="rb3_730es_u"
       prefix="rb3_1_"
       tcp_name="tcp"
       tcp_xyz="0 0 0.1"
-      tcp_rpy="0 0 0" />
+      tcp_rpy="0 0 0"
+      tcp_gripper_visual="0"
+      tcp_gripper_collision="0"
+      tcp_place_tool_visual="1"
+      tcp_place_gripper_length="0.21"
+      tcp_place_weatherstrip_length="0.40"
+      tcp_place_weatherstrip_sag="0.02" />
 
-  <!-- ros2_control 하드웨어 블록 (Gazebo 플러그인 제외) -->
+  <!-- ros2_control 하드웨어 블록 (Gazebo 플러그인 제외)
+       initial_positions: HOME_Q = [0, 0, -0.79, 0, -2.36, 0] rad -->
   <xacro:rb_6dof_ros2_control
       prefix="rb3_1_"
       robot_ip="10.0.2.7"
       include_gazebo_plugin="false"
-      torque_constants="${[base_tc, shoulder_tc, elbow_tc, wrist1_tc, wrist2_tc, wrist3_tc]}" />
+      torque_constants="${[base_tc, shoulder_tc, elbow_tc, wrist1_tc, wrist2_tc, wrist3_tc]}"
+      initial_positions="${[0.0, 0.0, -0.79, 0.0, -2.36, 0.0]}" />
 
   <!-- Transmissions -->
   <transmission name="rb3_1_base_trans">
@@ -105,10 +120,10 @@
     </actuator>
   </transmission>
 
-  <!-- ===== Robot 2 (rb3_2_) at (robot2_x, robot2_y, 0) ===== -->
+  <!-- ===== Robot 2 (rb3_2_): XY 스테이지 robot2_mount 위 ===== -->
   <joint name="rb3_2_world_joint" type="fixed">
-    <origin xyz="$(arg robot2_x) $(arg robot2_y) 0" rpy="0 0 0"/>
-    <parent link="world"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="xy_stage_robot2_mount"/>
     <child link="rb3_2_link0"/>
   </joint>
 
@@ -117,7 +132,8 @@
       prefix="rb3_2_"
       tcp_name="tcp"
       tcp_xyz="0 0 0.1"
-      tcp_rpy="0 0 0" />
+      tcp_rpy="0 0 0"
+      tcp_gripper_visual="0" />
 
   <xacro:rb_6dof_ros2_control
       prefix="rb3_2_"

@@ -2,7 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <xacro:macro name="rb_6dof_ros2_control"
-               params="prefix ros_namespace:='' params_file:='' robot_ip cb_simulation:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false torque_constants:=${[1,1,1,1,1,1]} include_gazebo_plugin:=true">
+               params="prefix ros_namespace:='' params_file:='' robot_ip cb_simulation:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false torque_constants:=${[1,1,1,1,1,1]} initial_positions:=${[0.0,0.0,0.0,0.0,0.0,0.0]} include_gazebo_plugin:=true">
 
     <ros2_control name="${prefix}RBPodoHardwareInterface" type="system">
 
@@ -18,9 +18,9 @@
         </xacro:unless>
       </hardware>
 
-      <xacro:macro name="configure_joint" params="joint_name torque_constant:=1">
+      <xacro:macro name="configure_joint" params="joint_name torque_constant:=1 initial_position:=0.0">
         <joint name="${joint_name}">
-          <param name="initial_position">0.0</param>
+          <param name="initial_position">${initial_position}</param>
           <param name="torque_constant">${torque_constant}</param>
           <command_interface name="effort"/>
           <command_interface name="velocity"/>
@@ -30,12 +30,12 @@
         </joint>
       </xacro:macro>
 
-      <xacro:configure_joint joint_name="${prefix}base"     torque_constant="${torque_constants[0]}"/>
-      <xacro:configure_joint joint_name="${prefix}shoulder" torque_constant="${torque_constants[1]}"/>
-      <xacro:configure_joint joint_name="${prefix}elbow"    torque_constant="${torque_constants[2]}"/>
-      <xacro:configure_joint joint_name="${prefix}wrist1"   torque_constant="${torque_constants[3]}"/>
-      <xacro:configure_joint joint_name="${prefix}wrist2"   torque_constant="${torque_constants[4]}"/>
-      <xacro:configure_joint joint_name="${prefix}wrist3"   torque_constant="${torque_constants[5]}"/>
+      <xacro:configure_joint joint_name="${prefix}base"     torque_constant="${torque_constants[0]}" initial_position="${initial_positions[0]}"/>
+      <xacro:configure_joint joint_name="${prefix}shoulder" torque_constant="${torque_constants[1]}" initial_position="${initial_positions[1]}"/>
+      <xacro:configure_joint joint_name="${prefix}elbow"    torque_constant="${torque_constants[2]}" initial_position="${initial_positions[2]}"/>
+      <xacro:configure_joint joint_name="${prefix}wrist1"   torque_constant="${torque_constants[3]}" initial_position="${initial_positions[3]}"/>
+      <xacro:configure_joint joint_name="${prefix}wrist2"   torque_constant="${torque_constants[4]}" initial_position="${initial_positions[4]}"/>
+      <xacro:configure_joint joint_name="${prefix}wrist3"   torque_constant="${torque_constants[5]}" initial_position="${initial_positions[5]}"/>
 
     </ros2_control>
 
